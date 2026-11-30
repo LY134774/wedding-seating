@@ -677,7 +677,9 @@ function renderMap(groups = describeDesks()) {
     node.title = tableName(table);
     node.style.left = table.x + 'px';
     node.style.top = table.y + 'px';
-    node.append(element('span', 'marker-name', deskGroup(table)), element('small', '', occupied + '/' + table.seats + ' 人'));
+    const countStyle = occupied < table.seats ? 'has-vacancies' : '';
+    node.append(element('span', 'marker-name', deskGroup(table)),
+      element('small', countStyle, occupied + '/' + table.seats + ' 人'));
     return node;
   });
   plan.replaceChildren(...zones, ...tables);
@@ -778,16 +780,15 @@ function renderDetail() {
     const key = guest && partyKey(guest);
     if (key && rosterGroups.has(key)) continue;
     if (key) rosterGroups.add(key);
-    const memberSeats = guest ? data.guests.filter((item) => item.tableId === table.id && partyKey(item) === key).map((item) => item.seat).sort((a,b) => a-b) : [seat];
-    const isGroup = memberSeats.length > 1;
-    const item = button('', action, isGroup ? 'seat-row group-row' : 'seat-row');
+    const memberCount = guest ? data.guests.filter((item) => item.tableId === table.id && partyKey(item) === key).length : 0;
+    const item = button('', action, memberCount > 1 ? 'seat-row group-row' : 'seat-row');
     item.dataset.seat = seat;
     item.disabled = !action;
     item.classList.toggle('located', emphasized);
-    const seatLabels = memberSeats.map(numberLabel).join('、');
-    const name = guest ? guest.name + (isGroup ? ' · ' + memberSeats.length + ' 人' : '') : '空位';
-    item.append(element('span', '', seatLabels), element('strong', '', name));
-    item.title = name + ' · ' + seatLabels + ' 号椅';
+    const name = guest ? guest.name + ' · ' + memberCount + ' 人' : '空位';
+    if (!guest) item.append(element('span', '', label));
+    item.append(element('strong', '', name));
+    item.title = guest ? name : seatDescription;
     item.setAttribute('aria-label', item.title);
     roster.append(item);
     if (editable) {
