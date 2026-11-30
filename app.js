@@ -477,9 +477,7 @@ function renderGuestList() {
   const search = $('guestSearch').value.trim().toLowerCase();
   const listed = new Map();
   for (const guest of data.guests) {
-    if (filter === 'unseated' && guest.tableId) continue;
-    if (!(guest.name + ' ' + guest.group).toLowerCase().includes(search)) continue;
-    const key = JSON.stringify([guest.partyId || guest.id, guest.tableId]);
+    const key = partyKey(guest);
     if (!listed.has(key)) listed.set(key, []);
     listed.get(key).push(guest);
   }
@@ -487,34 +485,35 @@ function renderGuestList() {
   for (const node of document.querySelectorAll('[data-filter]')) {
     node.setAttribute('aria-pressed', String(node.dataset.filter === filter));
   }
-  const items = [...listed.values()].map((guests) => {
-    guests.sort((a,b) => a.seat - b.seat);
+  const items = [];
+  for (const guests of listed.values()) {
     const first = guests[0];
+    const waiting = guests.filter((guest) => !guest.tableId).length;
+    if (filter === 'unseated' && !waiting) continue;
+    if (!guests.some((guest) => (guest.name + ' ' + guest.group).toLowerCase().includes(search))) continue;
     const row = element('div','guest');
     row.dataset.group = first.group;
-    const table = data.tables.find((item) => item.id === first.tableId);
-    const findSeat = () => {
-      if (table) locate(table,first.seat);
-      else if (isReadOnly()) notify('这组宾客还有 ' + guests.length + ' 人待安排。');
-      else openPartyPlacement(first);
-    };
-    const person = button('', findSeat, 'guest-person');
+    const findSeat = () => showPartyLocations(first);
+    const person = button('',findSeat,'guest-person');
     person.append(element('span','avatar',Array.from(first.name)[0]));
     const labels = element('span','');
     labels.append(element('strong','',first.name + (guests.length > 1 ? ' · ' + guests.length + ' 人' : '')));
-    const seats = table ? ' · ' + numberLabel(table.no) + ' 桌 ' + guests.map((item) => numberLabel(item.seat)).join('、') + ' 椅' : ' · 待安排';
-    labels.append(element('small','',(first.group || '未分组') + seats));
+    const table = guests.length === 1 && data.tables.find((item) => item.id === first.tableId);
+    const status = table ? numberLabel(table.no) + ' 桌 ' + numberLabel(first.seat) + ' 号椅'
+      : guests.length === 1 ? '待安排' : partyProgress(guests);
+    labels.append(element('small','',(first.group || '未分组') + ' · ' + status));
     person.append(labels);
     row.append(person);
     if (!isReadOnly()) {
       const actions = element('div','guest-row-actions');
-      if (!table) actions.append(button(first.needsName ? '补称呼' : '去排座',findSeat,'locate'));
+      if (waiting) actions.append(button(first.needsName ? '补称呼' : '去排座',() => openPartyPlacement(first),'locate'));
       if (guests.length === 1) enableGuestDrag(person,first);
-      actions.append(button('编辑',() => guests.length === 1 ? editGuest(first) : editParty(first),'locate'));
+      actions.append(button('编辑',() => editParty(first),'locate'));
       row.append(actions);
     }
-    return row;
-  });
+    items.push(row);
+  }
+
   const tableNumber = /^(\d+)(?:\s*号(?:\s*桌)?)?$/.exec(search.normalize('NFKC'));
   const matchedTable = tableNumber && data.tables.find((table) => table.no === Number(tableNumber[1]));
   if (matchedTable) {
@@ -531,16 +530,122 @@ function renderGuestList() {
   $('guestList').replaceChildren(...(items.length ? items : [element('p','empty',search ? '没有找到匹配的宾客或桌位。' : '这里暂时没有宾客。')]));
 }
 
+function partyProgress(party) {
+  const seated = party.filter((guest) => guest.tableId).length;
+  return '已排 ' + seated + ' 人 · 待排 ' + (party.length - seated) + ' 人';
+}
+
+function partyDesks(party) {
+  const tables = new Map();
+  for (const guest of party) {
+    if (!guest.tableId) continue;
+    if (!tables.has(guest.tableId)) tables.set(guest.tableId,[]);
+    tables.get(guest.tableId).push(guest);
+  }
+  return data.tables.filter((table) => tables.has(table.id)).sort((a,b) => a.no - b.no)
+    .map((table) => ({table,members:tables.get(table.id).sort((a,b) => a.seat - b.seat)}));
+}
+
+function showPartyLocations(guest) {
+  const party = wholeParty(guest);
+  const desks = partyDesks(party);
+  if (!desks.length) {
+    if (isReadOnly()) notify('这组宾客还有 ' + party.length + ' 人待安排。');
+    else openPartyPlacement(guest);
+    return;
+  }
+  if (desks.length === 1 && desks[0].members.length === party.length) {
+    locate(desks[0].table,desks[0].members[0].seat);
+    return;
+  }
+  const results = element('div','party-results');
+  for (const {table,members} of desks) {
+    const result = button('',() => { dialog.close(); locate(table,members[0].seat); },'party-result');
+    const chairs = members.map((member) => numberLabel(member.seat)).join('、');
+    result.append(element('strong','',tableName(table) + ' · ' + members.length + ' 人'),element('small','',chairs + ' 号椅'));
+    results.append(result);
+  }
+  openDialog(guest.name + ' · ' + party.length + ' 人',[element('p','',partyProgress(party)),results],'',null);
+}
+
 function editParty(first) {
-  const party = data.guests.filter((guest) => guest.partyId === first.partyId);
-  const fields = [input('称呼','name',first.name,{maxLength:40}),input('分组','group',first.group,{required:false,maxLength:24})];
-  openDialog('编辑同行称呼',fields,'保存',(values) => {
-    const name = values.get('name').trim();
-    if (!name) return '请填写称呼。';
-    for (const guest of party) Object.assign(guest,{name,group:values.get('group').trim(),needsName:name === '待补称呼'});
-    save('称呼已更新','编辑宾客');
-    return '';
-  });
+  if (isReadOnly()) return;
+  const party = wholeParty(first);
+  if (!party.length) return;
+  const {nameField,duplicateWarning,validateName} = guestNameEditor(first);
+  const groupField = input('分组（可选）','group',first.group || '',{required:false,maxLength:24});
+  const countField = input('人数（含本人）','headcount',String(party.length),{type:'number',min:1,max:2000,step:1,inputMode:'numeric'});
+  const countInput = countField.querySelector('input');
+  const desks = partyDesks(party);
+  const seated = desks.flatMap(({members}) => members);
+  const removeHint = element('p','');
+  removeHint.setAttribute('aria-live','polite');
+  const seatChoices = element('div','party-results');
+  for (const {table,members} of desks) {
+    for (const guest of members) {
+      const choice = element('label','duplicate-opt-in');
+      const checkbox = element('input','');
+      Object.assign(checkbox,{type:'checkbox',name:'removeSeat',value:guest.id});
+      choice.append(checkbox,tableName(table) + ' · ' + numberLabel(guest.seat) + ' 号椅');
+      seatChoices.append(choice);
+    }
+  }
+  const updateCount = () => {
+    const count = countInput.valueAsNumber;
+    const removeSeated = Number.isInteger(count) && count >= 1 ? seated.length - count : 0;
+    seatChoices.hidden = removeSeated <= 0;
+    if (!seatChoices.hidden) removeHint.textContent = '请选择要空出的 ' + removeSeated + ' 把椅子。';
+    else {
+      removeHint.textContent = count < party.length && count >= 1 ? '会先减少待安排的人数。' : '';
+      for (const checkbox of seatChoices.querySelectorAll('input:checked')) checkbox.checked = false;
+    }
+  };
+  countInput.addEventListener('input',updateCount);
+  updateCount();
+  const partyIsCurrent = () => {
+    const latest = wholeParty(first);
+    return latest.length === party.length && latest.every((guest,index) => guest === party[index]);
+  };
+  const deleteLabel = party.length === 1 ? '删除宾客' : '删除整组';
+  const remove = button(deleteLabel, () => {
+    const locations = desks.map(({table,members}) => numberLabel(table.no) + ' 号桌 ' + members.length + ' 位').join('、');
+    const detail = locations ? '。将空出 ' + locations : '';
+    openDialog(deleteLabel,[element('p','','将删除「' + first.name + '」共 ' + party.length + ' 人' + detail + '。')],'确认删除',() => {
+      const key = partyKey(first);
+      if (!partyIsCurrent()) {
+        return '名单已有变化，请关闭后重新操作。';
+      }
+      data.guests = data.guests.filter((guest) => partyKey(guest) !== key);
+      return save('已删除 ' + party.length + ' 人',deleteLabel) ? '' : '本次删除未保存，请关闭后重试。';
+    });
+  },'button danger');
+  openDialog(party.length === 1 ? '编辑宾客' : '编辑同行宾客',
+    [nameField,groupField,countField,element('p','',partyProgress(party)),removeHint,seatChoices,duplicateWarning,remove],'保存',(values) => {
+      const name = values.get('name').trim();
+      const nameError = validateName(name,values);
+      if (nameError) return nameError;
+      const count = Number(values.get('headcount'));
+      if (!Number.isInteger(count) || count < 1 || count > 2000) return '请输入有效的同行人数。';
+      if (!partyIsCurrent()) {
+        return '名单已有变化，请关闭后重新操作。';
+      }
+      const selectedSeats = new Set(values.getAll('removeSeat'));
+      const removeSeated = Math.max(0,seated.length - count);
+      if (removeSeated && selectedSeats.size !== removeSeated) return '请选择正好 ' + removeSeated + ' 把要空出的椅子。';
+      const waiting = party.filter((guest) => !guest.tableId);
+      const removed = new Set(waiting.slice(Math.max(0,count - seated.length)).map((guest) => guest.id));
+      if (removeSeated) for (const guest of seated) if (selectedSeats.has(guest.id)) removed.add(guest.id);
+      const remaining = party.filter((guest) => !removed.has(guest.id));
+      const key = partyKey(first);
+      const additions = Array.from({length:Math.max(0,count - remaining.length)},() => ({id:id('g'),tableId:null,seat:null}));
+      const group = values.get('group').trim();
+      for (const [index,guest] of [...remaining,...additions].entries()) {
+        Object.assign(guest,{name,group,partyId:key,partySize:count,ordinal:index + 1,needsName:name === '待补称呼'});
+      }
+      data.guests = data.guests.filter((guest) => !removed.has(guest.id));
+      data.guests.push(...additions);
+      return save('宾客已更新','编辑宾客') ? '' : '本次修改未保存，请关闭后重试。';
+    });
 }
 
 function renderMap(groups = describeDesks()) {
@@ -713,6 +818,7 @@ function openDialog(title, fields, saveLabel, onSubmit, alternateLabel = '') {
   $('dialogTitle').textContent = title;
   $('dialogFields').replaceChildren(...fields);
   $('dialogError').textContent = '';
+  $('dialogSave').hidden = !saveLabel;
   $('dialogSave').textContent = saveLabel;
   $('dialogSave').disabled = false;
   $('dialogAlternateSave').hidden = !alternateLabel;
@@ -750,23 +856,23 @@ function id(prefix) {
 
 function openPartyPlacement(guest) {
   if (isReadOnly()) return;
+  const party = wholeParty(guest);
+  const waiting = party.filter((member) => !member.tableId);
+  if (!waiting.length) return;
   if (guest.needsName) {
-    const group = wholeParty(guest);
-    if (group.length > 1) editParty(guest);
-    else editGuest(guest);
+    editParty(guest);
     return;
   }
-  const group = wholeParty(guest);
   const usedSeats = new Map();
   for (const member of data.guests) {
-    if (!member.tableId || partyKey(member) === partyKey(guest)) continue;
-    usedSeats.set(member.tableId,(usedSeats.get(member.tableId) || 0) + 1);
+    if (member.tableId) usedSeats.set(member.tableId,(usedSeats.get(member.tableId) || 0) + 1);
   }
-  const candidates = [...data.tables].sort((a,b) => a.no - b.no)
-    .filter((table) => table.seats - (usedSeats.get(table.id) || 0) >= group.length);
-  const title = '安排 ' + guest.name + ' · ' + group.length + ' 人';
+  const freeSeats = (table) => table.seats - (usedSeats.get(table.id) || 0);
+  const candidates = [...data.tables].sort((a,b) => a.no - b.no).filter((table) => freeSeats(table) > 0);
+  const title = '安排 ' + guest.name + ' · ' + party.length + ' 人';
+  const progress = element('p','',partyProgress(party));
   if (!candidates.length) {
-    openDialog(title,[element('p','','现在没有一桌能坐下这组宾客。可以调整桌位后再试。')],'知道了',() => '');
+    openDialog(title,[progress,element('p','','所有桌位已满。增加座位后可以继续安排。')],'',null);
     return;
   }
 
@@ -775,30 +881,38 @@ function openPartyPlacement(guest) {
   selectDesk.name = 'desk';
   selectDesk.required = true;
   selectDesk.append(new Option('请选择桌位',''));
-  for (const desk of candidates) selectDesk.append(new Option(tableName(desk) + ' · 余 ' + (desk.seats - (usedSeats.get(desk.id) || 0)) + ' 位',desk.id));
+  for (const desk of candidates) selectDesk.append(new Option(tableName(desk) + ' · 余 ' + freeSeats(desk) + ' 位',desk.id));
   choice.append(selectDesk);
-  openDialog(title,[choice],'确认排座',(values) => {
+  const countField = input('本次安排人数','count','',{type:'number',min:1,step:1,inputMode:'numeric'});
+  const count = countField.querySelector('input');
+  function updateLimit() {
+    const selected = candidates.find((desk) => desk.id === selectDesk.value);
+    countField.hidden = !selected;
+    count.disabled = !selected;
+    count.max = selected ? Math.min(waiting.length,freeSeats(selected)) : 1;
+    count.value = selected ? count.max : '';
+  }
+  selectDesk.addEventListener('change',updateLimit);
+  updateLimit();
+  openDialog(title,[progress,choice,countField],'确认排座',(values) => {
     const table = data.tables.find((desk) => desk.id === values.get('desk'));
     if (!table) return '请重新选择桌位。';
-    const seat = Array.from({length:table.seats},(_,index) => index + 1).find((index) => {
-      const occupant = guestAt(table,index);
-      return !occupant || partyKey(occupant) === partyKey(guest);
-    });
+    const seat = Array.from({length:table.seats},(_,index) => index + 1).find((index) => !guestAt(table,index));
     if (!seat) return '这桌已经满了，请换一桌。';
-    const error = assignParty(guest,table.id,seat);
-    if (!error) {
-      const seated = data.guests.find((member) => member.id === guest.id);
+    const error = assignParty(waiting[0],table.id,seat,Number(values.get('count')));
+    if (error) return error;
+    if (wholeParty(guest).some((member) => !member.tableId)) openPartyPlacement(guest);
+    else {
+      const seated = data.guests.find((member) => member.id === waiting[0].id);
       if (seated?.tableId === table.id) locate(table,seated.seat);
     }
-    return error;
+    return '';
   });
   selectDesk.focus();
 }
 
-function editGuest(guest) {
-  if (isReadOnly()) return;
-  const nameField = input('称呼或姓名', 'name', guest?.name || '', {maxLength:40});
-  const groupField = input('分组（可选）','group',guest?.group || '',{required:false,maxLength:24,placeholder:'例如亲友、同学'});
+function guestNameEditor(guest) {
+  const nameField = input('称呼或姓名','name',guest?.name || '',{maxLength:40});
   const nameInput = nameField.querySelector('input');
   const duplicateWarning = element('div','duplicate-warning');
   const duplicateChoice = element('label','duplicate-opt-in');
@@ -807,37 +921,42 @@ function editGuest(guest) {
   checkbox.name = 'confirmSame';
   duplicateChoice.append(checkbox, '这是不同的宾客，仍然保存');
   duplicateWarning.append(element('p','','名单里已有相同称呼，请确认是不是同一人。'),duplicateChoice);
-  const isDuplicate = (name) => Boolean(name && data.guests.some((candidate) => candidate.id !== guest?.id && candidate.name.trim() === name) && name !== guest?.name);
+  const key = guest && partyKey(guest);
+  const isDuplicate = (name) => Boolean(name && name !== guest?.name &&
+    data.guests.some((candidate) => partyKey(candidate) !== key && candidate.name.trim() === name));
   const showDuplicate = () => { duplicateWarning.hidden = !isDuplicate(nameInput.value.trim()); };
   nameInput.addEventListener('input',() => { checkbox.checked = false; showDuplicate(); });
-  const countField = input('人数（含本人）','headcount','1',{type:'number',min:1,max:2000,step:1,inputMode:'numeric'});
-  const fields = guest ? [nameField,groupField,duplicateWarning] : [nameField,countField,groupField,duplicateWarning];
-  if (guest) {
-    fields.push(button('删除宾客', () => confirmDialog('删除宾客', '将删除 ' + guest.name + '，如果已有安排，对应椅子将空出。', '删除', () => {
-      data.guests = data.guests.filter((candidate) => candidate.id !== guest.id);
-      save('已删除宾客','删除宾客');
-    }), 'button danger'));
-  }
-  openDialog(guest ? '编辑宾客' : '添加宾客', fields, '保存', (values,submitter) => {
-    const name = values.get('name').trim();
+  showDuplicate();
+  function validateName(name,values) {
     if (!name) return '请填写宾客称呼或姓名。';
-    if (isDuplicate(name) && !values.has('confirmSame')) { showDuplicate(); return '请确认是否另加一条同名记录。'; }
-    const group = values.get('group').trim();
-    if (guest) {
-      Object.assign(guest,{name,group,needsName:name === '待补称呼'});
-      save('宾客已更新','编辑宾客');
-      return '';
+    if (isDuplicate(name) && !values.has('confirmSame')) {
+      showDuplicate();
+      return '请确认是否保存这条同名记录。';
     }
+    return '';
+  }
+  return {nameField,duplicateWarning,validateName};
+}
+
+function addGuest() {
+  if (isReadOnly()) return;
+  const {nameField,duplicateWarning,validateName} = guestNameEditor();
+  const groupField = input('分组（可选）','group','',{required:false,maxLength:24,placeholder:'例如亲友、同学'});
+  const countField = input('人数（含本人）','headcount','1',{type:'number',min:1,max:2000,step:1,inputMode:'numeric'});
+  openDialog('添加宾客',[nameField,countField,groupField,duplicateWarning],'保存',(values,submitter) => {
+    const name = values.get('name').trim();
+    const nameError = validateName(name,values);
+    if (nameError) return nameError;
     const count = Number(values.get('headcount'));
     if (!Number.isInteger(count) || count < 1 || count > 2000) return '请输入有效的同行人数。';
+    const group = values.get('group').trim();
     const added = waitingGuests([{id:id('g'),name,group,count,needsName:false}]);
     data.guests.unshift(...added);
     if (!save('已添加 ' + count + ' 人','添加宾客')) return '本次添加未保存，请重试。';
     if (submitter === $('dialogAlternateSave')) openPartyPlacement(added[0]);
     return '';
-  },guest ? '' : '保存并排座');
-  showDuplicate();
-  nameInput.focus();
+  },'保存并排座');
+  nameField.querySelector('input').focus();
 }
 
 function enableGuestDrag(node, guest) {
@@ -878,6 +997,10 @@ function wholeParty(guest) {
   return data.guests.filter((item) => partyKey(item) === key).sort((a,b) => (a.ordinal || 1) - (b.ordinal || 1));
 }
 
+function partyAt(guest) {
+  return wholeParty(guest).filter((member) => (member.tableId || null) === (guest.tableId || null));
+}
+
 function editSeat(table, seat) {
   const original = guestAt(table, seat);
   const field = input('搜索宾客','query','',{type:'search',required:false,placeholder:'输入姓名或称呼中的任意一个字',autocomplete:'off'});
@@ -887,10 +1010,20 @@ function editSeat(table, seat) {
   chosen.setAttribute('aria-live','polite');
   const hint = element('p','party-hint');
   hint.setAttribute('aria-live','polite');
+  const countField = input('本次安排人数','count','',{type:'number',min:1,step:1,inputMode:'numeric'});
+  const count = countField.querySelector('input');
+  function setCount(maximum) {
+    countField.hidden = maximum <= 1;
+    count.disabled = countField.hidden;
+    count.max = Math.max(1,maximum);
+    count.value = count.disabled ? '' : count.max;
+  }
+  setCount(0);
   const parties = new Map();
   for (const guest of data.guests) {
     if (guest.needsName) continue;
-    if (!parties.has(partyKey(guest))) parties.set(partyKey(guest),guest);
+    const key = JSON.stringify([partyKey(guest),guest.tableId || null]);
+    if (!parties.has(key)) parties.set(key,guest);
   }
   let selected = null;
   function draw() {
@@ -899,12 +1032,14 @@ function editSeat(table, seat) {
     hint.textContent = !term ? '输入一个字即可查找宾客。' : matches.length ? '' : '没有找到符合条件的宾客。';
     results.hidden = !matches.length;
     results.replaceChildren(...matches.map((guest) => {
-      const group = wholeParty(guest);
+      const group = partyAt(guest);
       const assigned = data.tables.find((candidate) => candidate.id === guest.tableId);
       const label = guest.name + ' · ' + group.length + ' 人';
       const option = button('', () => {
         selected = guest;
-        chosen.textContent = '已选：' + label;
+        chosen.textContent = '已选 ' + label;
+        const free = table.seats - data.guests.filter((member) => member.tableId === table.id).length;
+        setCount(assigned ? 0 : Math.min(free,group.length));
         $('dialogError').textContent = '';
         for (const result of results.children) result.setAttribute('aria-pressed',String(result === option));
         $('dialogSave').disabled = false;
@@ -919,37 +1054,44 @@ function editSeat(table, seat) {
   query.addEventListener('input', () => {
     selected = null;
     chosen.textContent = '';
+    setCount(0);
     $('dialogError').textContent = '';
     $('dialogSave').disabled = true;
     draw();
   });
-  const fields = [field,hint,results,chosen];
+  const fields = [field,hint,results,chosen,countField];
   if (original) fields.unshift(element('p','current-seat-name','当前宾客：' + original.name));
   if (original) fields.push(button('整组移出本桌', () => {
-    const group = wholeParty(original);
-    confirmDialog('移出本桌', '将「' + original.name + '」共 ' + group.length + ' 人放回待安排名单。', '确认移出', () => {
+    const group = partyAt(original);
+    confirmDialog('移出本桌', '将「' + original.name + '」在本桌的 ' + group.length + ' 人放回待安排名单。', '确认移出', () => {
       group.forEach(clearSeat);
-      save('整组已移出本桌','移出宾客');
+      save('本桌宾客已移出','移出宾客');
     });
   },'button danger'));
   openDialog(tableName(table) + ' · ' + numberLabel(seat) + ' 号椅',fields,'保存',(values) => {
     if (!selected) return '请先点选一条搜索结果。';
-    return assignParty(selected,table.id,seat);
+    const count = selected.tableId ? undefined : Number(values.get('count') || 1);
+    return assignParty(selected,table.id,seat,count);
   });
   $('dialogSave').disabled = true;
   draw();
 }
 
-function assignParty(guest, tableId, seat) {
+function assignParty(guest, tableId, seat, count) {
   const current = data.guests.find((item) => item.id === guest.id);
   const table = data.tables.find((item) => item.id === tableId);
-  if (!current || !table || seat > table.seats) return '名单或桌位已有变化，请重新选择。';
+  if (!current || !table || current.tableId !== guest.tableId || seat < 1 || seat > table.seats) {
+    return '名单或桌位已有变化，请重新选择。';
+  }
   if (current.needsName) return '请先给这组宾客补上称呼。';
-  const group = wholeParty(current);
+  const source = partyAt(current);
+  const amount = count ?? source.length;
+  if (!Number.isInteger(amount) || amount < 1 || amount > source.length) return '请输入有效的本次安排人数。';
+  const group = source.slice(0,amount);
   const currentIds = new Set(group.map((item) => item.id));
   const displaced = guestAt(table,seat);
   if (displaced && !currentIds.has(displaced.id)) {
-    if (group.length === 1 && wholeParty(displaced).length === 1) {
+    if (wholeParty(current).length === 1 && wholeParty(displaced).length === 1) {
       confirmSeatChange(current,table,seat);
       return '';
     }
@@ -961,7 +1103,7 @@ function assignParty(guest, tableId, seat) {
     const occupant = guestAt(table,number);
     return !occupant || currentIds.has(occupant.id);
   }));
-  if (available.size < group.length) return '这组有 ' + group.length + ' 人，本桌可用 ' + available.size + ' 位，还差 ' + (group.length - available.size) + ' 位。';
+  if (available.size < group.length) return '本次安排 ' + group.length + ' 人，本桌可用 ' + available.size + ' 位。';
 
   let seats = clockwise.filter((number) => available.has(number)).slice(0,group.length);
   for (const start of clockwise) {
@@ -1344,7 +1486,7 @@ document.querySelector('.filter').addEventListener('click', (event) => {
   filter = item.dataset.filter;
   renderGuestList();
 });
-$('addGuest').onclick = $('quickAddGuest').onclick = () => editGuest(null);
+$('addGuest').onclick = $('quickAddGuest').onclick = addGuest;
 $('detailBackdrop').onclick = () => showDetail(false);
 $('addTable').onclick = () => beginPlacement(placement?.type === 'newTable' ? null : {type:'newTable'});
 $('addBottomTable').onclick = addBottomTable;
