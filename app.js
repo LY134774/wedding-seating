@@ -183,6 +183,9 @@ let gesture = null;
 let mapGestures = false;
 let skipMapClickUntil = 0;
 const pointers = new Map();
+const tableDropPreview = element('span','table-drop-preview');
+tableDropPreview.hidden = true;
+tableDropPreview.setAttribute('aria-hidden','true');
 
 const isReadOnly = () => inCloud ? cloudRole !== 'edit' : location.hash === '#view';
 const currentTable = () => selection?.type === 'table' && data.tables.find((table) => table.id === selection.id);
@@ -316,12 +319,22 @@ function deskGroup(table) {
   return table.name?.trim() || '未命名';
 }
 
-function describeDesks() {
+function seatedCountsByTable() {
+  const counts = new Map();
+  for (const {tableId} of data.guests) {
+    if (tableId) counts.set(tableId, (counts.get(tableId) || 0) + 1);
+  }
+  return counts;
+}
+
+function describeDesks(occupiedByTable) {
   const groups = new Map();
   for (const table of data.tables) {
     const name = deskGroup(table);
-    if (!groups.has(name)) groups.set(name,{name,count:0});
-    groups.get(name).count++;
+    if (!groups.has(name)) groups.set(name,{name,count:0,seated:0});
+    const group = groups.get(name);
+    group.count++;
+    group.seated += occupiedByTable.get(table.id) || 0;
   }
   const used = new Set();
   for (const group of groups.values()) {
@@ -344,16 +357,20 @@ function applyDeskTone(node, [hue,saturation]) {
 }
 
 function renderDeskSummary(groups) {
-  $('deskSummaryTotal').textContent = '共 ' + data.tables.length + ' 桌';
   const stats = [...groups.values()].sort((a,b) => b.count - a.count || a.name.localeCompare(b.name,'zh-CN'));
+  const seated = stats.reduce((total,group) => total + group.seated,0);
+  $('deskSummaryTotal').textContent = '共 ' + data.tables.length + ' 桌 · 已安排 ' + seated + ' 人';
   $('deskSummaryEmpty').hidden = stats.length > 0;
-  $('deskSummary').replaceChildren(...stats.map(({name,count,tone}) => {
+  $('deskSummary').replaceChildren(...stats.map(({name,count,seated,tone}) => {
     const item = element('li','desk-stat');
+    const heading = element('div','desk-stat-heading');
     const label = element('span','desk-stat-name',name);
     label.title = name;
-    const total = element('span','desk-stat-total');
-    total.append(element('strong','',count),' 桌');
-    item.append(label,total);
+    heading.append(label,element('span','desk-stat-count',count + ' 桌'));
+    const total = element('p','desk-stat-seated');
+    total.classList.toggle('is-empty',seated === 0);
+    total.append(element('strong','',seated),' 人已安排');
+    item.append(heading,total);
     applyDeskTone(item,tone);
     return item;
   }));
@@ -387,10 +404,11 @@ function render() {
     stat.append(element('b', '', count), label);
     return stat;
   }));
-  const deskGroups = describeDesks();
+  const occupiedByTable = seatedCountsByTable();
+  const deskGroups = describeDesks(occupiedByTable);
   renderDeskSummary(deskGroups);
   renderGuestList();
-  renderMap(deskGroups);
+  renderMap(occupiedByTable,deskGroups);
   renderDetail();
   renderMapHint();
 }
@@ -473,8 +491,13 @@ function startSwap(table) {
   if (touchLayout.matches) canvas.scrollIntoView({block:'center'});
 }
 
+function guestSearchKey(text) {
+  return text.toLowerCase().replace(/\s+/g,'');
+}
+
 function renderGuestList() {
-  const search = $('guestSearch').value.trim().toLowerCase();
+  const query = $('guestSearch').value.trim();
+  const search = guestSearchKey(query);
   const listed = new Map();
   for (const guest of data.guests) {
     const key = partyKey(guest);
@@ -490,7 +513,7 @@ function renderGuestList() {
     const first = guests[0];
     const waiting = guests.filter((guest) => !guest.tableId).length;
     if (filter === 'unseated' && !waiting) continue;
-    if (!guests.some((guest) => (guest.name + ' ' + guest.group).toLowerCase().includes(search))) continue;
+    if (!guests.some((guest) => guestSearchKey(guest.name + ' ' + guest.group).includes(search))) continue;
     const row = element('div','guest');
     row.dataset.group = first.group;
     const findSeat = () => showPartyLocations(first);
@@ -498,10 +521,16 @@ function renderGuestList() {
     person.append(element('span','avatar',Array.from(first.name)[0]));
     const labels = element('span','');
     labels.append(element('strong','',first.name + (guests.length > 1 ? ' · ' + guests.length + ' 人' : '')));
-    const table = guests.length === 1 && data.tables.find((item) => item.id === first.tableId);
-    const status = table ? numberLabel(table.no) + ' 桌 ' + numberLabel(first.seat) + ' 号椅'
-      : guests.length === 1 ? '待安排' : partyProgress(guests);
-    labels.append(element('small','',(first.group || '未分组') + ' · ' + status));
+    const desks = partyDesks(guests);
+    const visibleDesks = desks.slice(0,2);
+    for (const {table,members} of visibleDesks) {
+      const seatLabel = guests.length === 1 ? numberLabel(first.seat) + ' 号椅' : members.length + ' 人';
+      labels.append(element('small','guest-seat-status',tableName(table) + ' · ' + seatLabel));
+    }
+    const status = [];
+    if (desks.length > visibleDesks.length) status.push('另有 ' + (desks.length - visibleDesks.length) + ' 桌');
+    if (waiting) status.push(guests.length === 1 ? '待安排' : '待安排 ' + waiting + ' 人');
+    if (status.length) labels.append(element('small','guest-seat-status',status.join(' · ')));
     person.append(labels);
     row.append(person);
     if (!isReadOnly()) {
@@ -514,7 +543,7 @@ function renderGuestList() {
     items.push(row);
   }
 
-  const tableNumber = /^(\d+)(?:\s*号(?:\s*桌)?)?$/.exec(search.normalize('NFKC'));
+  const tableNumber = /^(\d+)(?:\s*号(?:\s*桌)?)?$/.exec(query.normalize('NFKC'));
   const matchedTable = tableNumber && data.tables.find((table) => table.no === Number(tableNumber[1]));
   if (matchedTable) {
     const row = element('div','guest');
@@ -573,7 +602,6 @@ function editParty(first) {
   const party = wholeParty(first);
   if (!party.length) return;
   const {nameField,duplicateWarning,validateName} = guestNameEditor(first);
-  const groupField = input('分组（可选）','group',first.group || '',{required:false,maxLength:24});
   const countField = input('人数（含本人）','headcount',String(party.length),{type:'number',min:1,max:2000,step:1,inputMode:'numeric'});
   const countInput = countField.querySelector('input');
   const desks = partyDesks(party);
@@ -620,7 +648,7 @@ function editParty(first) {
     });
   },'button danger');
   openDialog(party.length === 1 ? '编辑宾客' : '编辑同行宾客',
-    [nameField,groupField,countField,element('p','',partyProgress(party)),removeHint,seatChoices,duplicateWarning,remove],'保存',(values) => {
+    [nameField,countField,element('p','',partyProgress(party)),removeHint,seatChoices,duplicateWarning,remove],'保存',(values) => {
       const name = values.get('name').trim();
       const nameError = validateName(name,values);
       if (nameError) return nameError;
@@ -637,10 +665,11 @@ function editParty(first) {
       if (removeSeated) for (const guest of seated) if (selectedSeats.has(guest.id)) removed.add(guest.id);
       const remaining = party.filter((guest) => !removed.has(guest.id));
       const key = partyKey(first);
-      const additions = Array.from({length:Math.max(0,count - remaining.length)},() => ({id:id('g'),tableId:null,seat:null}));
-      const group = values.get('group').trim();
+      const additions = Array.from({length:Math.max(0,count - remaining.length)},() => ({
+        id:id('g'),group:first.group || '',tableId:null,seat:null
+      }));
       for (const [index,guest] of [...remaining,...additions].entries()) {
-        Object.assign(guest,{name,group,partyId:key,partySize:count,ordinal:index + 1,needsName:name === '待补称呼'});
+        Object.assign(guest,{name,partyId:key,partySize:count,ordinal:index + 1,needsName:name === '待补称呼'});
       }
       data.guests = data.guests.filter((guest) => !removed.has(guest.id));
       data.guests.push(...additions);
@@ -648,10 +677,9 @@ function editParty(first) {
     });
 }
 
-function renderMap(groups = describeDesks()) {
+function renderMap(occupiedByTable = seatedCountsByTable(), groups = describeDesks(occupiedByTable)) {
+  if (gesture?.type === 'drag') cancelMapGesture();
   plan.style.height = planHeight() + 'px';
-  const counts = new Map();
-  data.guests.forEach(({tableId}) => counts.set(tableId, (counts.get(tableId) || 0) + 1));
   const zones = data.zones.map((zone) => {
     const interactive = !isReadOnly();
     const node = interactive
@@ -666,7 +694,7 @@ function renderMap(groups = describeDesks()) {
     return node;
   });
   const tables = data.tables.map((table) => {
-    const occupied = counts.get(table.id) || 0;
+    const occupied = occupiedByTable.get(table.id) || 0;
     const node = button(numberLabel(table.no), () => selectTable(table), 'table-marker');
     node.dataset.tableId = table.id;
     applyDeskTone(node, groups.get(deskGroup(table)).tone);
@@ -682,7 +710,7 @@ function renderMap(groups = describeDesks()) {
       element('small', countStyle, occupied + '/' + table.seats + ' 人'));
     return node;
   });
-  plan.replaceChildren(...zones, ...tables);
+  plan.replaceChildren(...zones, tableDropPreview, ...tables);
 }
 
 function select(type, id, jump = true, seat = null) {
@@ -913,7 +941,7 @@ function openPartyPlacement(guest) {
 }
 
 function guestNameEditor(guest) {
-  const nameField = input('称呼或姓名','name',guest?.name || '',{maxLength:40});
+  const nameField = input('称呼或姓名','name',guest?.name || '');
   const nameInput = nameField.querySelector('input');
   const duplicateWarning = element('div','duplicate-warning');
   const duplicateChoice = element('label','duplicate-opt-in');
@@ -942,16 +970,14 @@ function guestNameEditor(guest) {
 function addGuest() {
   if (isReadOnly()) return;
   const {nameField,duplicateWarning,validateName} = guestNameEditor();
-  const groupField = input('分组（可选）','group','',{required:false,maxLength:24,placeholder:'例如亲友、同学'});
   const countField = input('人数（含本人）','headcount','1',{type:'number',min:1,max:2000,step:1,inputMode:'numeric'});
-  openDialog('添加宾客',[nameField,countField,groupField,duplicateWarning],'保存',(values,submitter) => {
+  openDialog('添加宾客',[nameField,countField,duplicateWarning],'保存',(values,submitter) => {
     const name = values.get('name').trim();
     const nameError = validateName(name,values);
     if (nameError) return nameError;
     const count = Number(values.get('headcount'));
     if (!Number.isInteger(count) || count < 1 || count > 2000) return '请输入有效的同行人数。';
-    const group = values.get('group').trim();
-    const added = waitingGuests([{id:id('g'),name,group,count,needsName:false}]);
+    const added = waitingGuests([{id:id('g'),name,group:'',count,needsName:false}]);
     data.guests.unshift(...added);
     if (!save('已添加 ' + count + ' 人','添加宾客')) return '本次添加未保存，请重试。';
     if (submitter === $('dialogAlternateSave')) openPartyPlacement(added[0]);
@@ -1024,23 +1050,29 @@ function editSeat(table, seat) {
   for (const guest of data.guests) {
     if (guest.needsName) continue;
     const key = JSON.stringify([partyKey(guest),guest.tableId || null]);
-    if (!parties.has(key)) parties.set(key,guest);
+    const party = parties.get(key);
+    if (party) party.count++;
+    else parties.set(key,{guest,count:1});
   }
   let selected = null;
   function draw() {
-    const term = query.value.trim().toLowerCase();
-    const matches = term ? [...parties.values()].filter((guest) => guest.name.toLowerCase().includes(term)) : [];
-    hint.textContent = !term ? '输入一个字即可查找宾客。' : matches.length ? '' : '没有找到符合条件的宾客。';
+    const term = guestSearchKey(query.value);
+    const showWaiting = !term && !original;
+    const matches = [...parties.values()].filter(({guest}) => term
+      ? guestSearchKey(guest.name).includes(term)
+      : showWaiting && !guest.tableId);
+    if (showWaiting) hint.textContent = matches.length ? '待安排名单' : '暂无待安排的宾客可选，可使用搜索。';
+    else hint.textContent = !term ? '输入一个字即可查找宾客。' : matches.length ? '' : '没有找到符合条件的宾客。';
     results.hidden = !matches.length;
-    results.replaceChildren(...matches.map((guest) => {
-      const group = partyAt(guest);
-      const assigned = data.tables.find((candidate) => candidate.id === guest.tableId);
-      const label = guest.name + ' · ' + group.length + ' 人';
+    results.scrollTop = 0;
+    results.replaceChildren(...matches.map(({guest,count:partyCount}) => {
+      const assigned = guest.tableId && data.tables.find((candidate) => candidate.id === guest.tableId);
+      const label = guest.name + ' · ' + partyCount + ' 人';
       const option = button('', () => {
         selected = guest;
         chosen.textContent = '已选 ' + label;
         const free = table.seats - data.guests.filter((member) => member.tableId === table.id).length;
-        setCount(assigned ? 0 : Math.min(free,group.length));
+        setCount(assigned ? 0 : Math.min(free,partyCount));
         $('dialogError').textContent = '';
         for (const result of results.children) result.setAttribute('aria-pressed',String(result === option));
         $('dialogSave').disabled = false;
@@ -1070,12 +1102,13 @@ function editSeat(table, seat) {
     });
   },'button danger'));
   openDialog(tableName(table) + ' · ' + numberLabel(seat) + ' 号椅',fields,'保存',(values) => {
-    if (!selected) return '请先点选一条搜索结果。';
+    if (!selected) return '请先选择一位宾客。';
     const count = selected.tableId ? undefined : Number(values.get('count') || 1);
     return assignParty(selected,table.id,seat,count);
   });
   $('dialogSave').disabled = true;
   draw();
+  if (!original && touchLayout.matches) $('closeDialog').focus({preventScroll:true});
 }
 
 function assignParty(guest, tableId, seat, count) {
@@ -1341,6 +1374,7 @@ function applyTransform() {
 }
 
 function fit() {
+  if (gesture?.type === 'drag') cancelMapGesture();
   const height = planHeight();
   plan.style.height = height + 'px';
   fitScale = Math.min((canvas.clientWidth - 22) / width, (canvas.clientHeight - 22) / height);
@@ -1362,6 +1396,17 @@ function pinchPoint() {
   return {x:(first.x + second.x) / 2, y:(first.y + second.y) / 2, distance:Math.max(1, Math.hypot(first.x - second.x, first.y - second.y))};
 }
 
+function mapDragDestination(drag, dx, dy) {
+  const x = Math.round(drag.item.x + dx / scale);
+  const y = Math.round(drag.item.y + dy / scale);
+  return drag.isTable ? snapTable(x,y) : {x,y};
+}
+
+function clearMapDrag(drag) {
+  drag.marker.style.translate = '';
+  tableDropPreview.hidden = true;
+}
+
 canvas.addEventListener('wheel', (event) => {
   if (event.ctrlKey || event.deltaY !== 0) {
     event.preventDefault();
@@ -1369,18 +1414,29 @@ canvas.addEventListener('wheel', (event) => {
   }
 }, {passive:false});
 
+canvas.addEventListener('dragstart', (event) => event.preventDefault());
+
 canvas.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || (event.pointerType === 'touch' && touchLayout.matches && !mapGestures)) return;
   const point = localPoint(event);
   pointers.set(event.pointerId, point);
   if (pointers.size >= 2) {
-    if (gesture?.type === 'drag') renderMap();
+    if (gesture?.type === 'drag') clearMapDrag(gesture);
     gesture = {type:'pinch', previous:pinchPoint()};
     return;
   }
   const marker = event.target.closest('[data-table-id], [data-zone-id]');
   const drag = marker && event.pointerType === 'mouse' && !isReadOnly() && !placement && !swapFrom;
-  gesture = {type:drag ? 'drag' : 'pan', start:point, offset:{...offset}, marker, started:false};
+  if (drag) {
+    const isTable = Boolean(marker.dataset.tableId);
+    const items = isTable ? data.tables : data.zones;
+    const item = items.find(({id}) => id === (marker.dataset.tableId || marker.dataset.zoneId));
+    if (item) {
+      gesture = {type:'drag', start:point, marker, item, isTable, started:false};
+      return;
+    }
+  }
+  gesture = {type:'pan', start:point, offset:{...offset}, started:false};
 });
 
 canvas.addEventListener('pointermove', (event) => {
@@ -1407,13 +1463,22 @@ canvas.addEventListener('pointermove', (event) => {
     applyTransform();
   } else {
     gesture.marker.style.translate = dx / scale + 'px ' + dy / scale + 'px';
+    if (gesture.isTable) {
+      const destination = mapDragDestination(gesture,dx,dy);
+      const valid = destination && canPlaceTable(destination.x,destination.y,gesture.item.id);
+      tableDropPreview.hidden = !valid;
+      if (valid) {
+        tableDropPreview.style.left = destination.x + 'px';
+        tableDropPreview.style.top = destination.y + 'px';
+      }
+    }
   }
 });
 
 function cancelMapGesture() {
   if (!gesture) return false;
   const wasDragging = gesture.type === 'drag' && gesture.started;
-  if (gesture.type === 'drag') gesture.marker.style.translate = '';
+  if (gesture.type === 'drag') clearMapDrag(gesture);
   gesture = null;
   for (const pointerId of pointers.keys()) {
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
@@ -1435,30 +1500,29 @@ function endPointer(event) {
   if (!previous.started) return;
   skipMapClickUntil = performance.now() + 250;
   if (previous.type !== 'drag') return;
-  const marker = previous.marker;
-  marker.style.translate = '';
+  clearMapDrag(previous);
   if (event.type !== 'pointerup') return;
-  const table = data.tables.find((candidate) => candidate.id === marker.dataset.tableId);
-  const zone = data.zones.find((candidate) => candidate.id === marker.dataset.zoneId);
-  const item = table || zone;
-  if (!item) return;
+  const {item,isTable} = previous;
   const end = localPoint(event);
-  const point = {x:Math.round(item.x + (end.x - previous.start.x) / scale), y:Math.round(item.y + (end.y - previous.start.y) / scale)};
-  const snapped = table ? snapTable(point.x,point.y) : point;
-  if (!snapped) { notify('请把圆桌放到对齐的桌位上。'); return; }
-  const {x,y} = snapped;
-  const valid = table ? canPlaceTable(x, y, table.id) : canPlaceZone({...zone, x, y});
+  const destination = mapDragDestination(previous,end.x - previous.start.x,end.y - previous.start.y);
+  if (!destination) { notify('请把圆桌放到对齐的桌位上。'); return; }
+  const {x,y} = destination;
+  const valid = isTable ? canPlaceTable(x, y, item.id) : canPlaceZone({...item, x, y});
   if (!valid) {
-    notify('这里放不下，请换个位置。');
+    notify(isTable ? '这里放不下圆桌，请避开通道、留空区和其他桌子。' : '区域超出场地或挡住了桌位，请换个位置。');
     return;
   }
   Object.assign(item, {x, y});
-  selection = {type:table ? 'table' : 'zone', id:item.id};
-  save('位置已更新',table ? '移动圆桌' : '移动留空区');
+  selection = {type:isTable ? 'table' : 'zone', id:item.id};
+  save('位置已更新',isTable ? '移动圆桌' : '移动留空区');
 }
 
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
+window.addEventListener('blur', cancelMapGesture);
+canvas.addEventListener('lostpointercapture', (event) => {
+  if (event.target === canvas) endPointer(event);
+});
 canvas.addEventListener('click', (event) => {
   if (event.detail && performance.now() < skipMapClickUntil) {
     event.stopPropagation();
