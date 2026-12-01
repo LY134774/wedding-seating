@@ -88,7 +88,7 @@ h1 { font-family: "Songti SC", "SimSun", serif; font-weight: 700; font-size: cla
 .zone.is-selected { box-shadow:inset 0 0 0 2px #b2794f; }
 .table-marker { border:1.4px solid #afbfa9; width:47px; height:47px; border-radius:50%; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:1px; position:absolute; transform:translate(-50%,-50%); font-size:14px; font-weight:700; background:#fffefa; letter-spacing:.03em; user-select:none; padding:0; touch-action:none; }
 .table-marker::after { content:""; position:absolute; inset:-4px; border:1px dashed #9aad98; opacity:.68; border-radius:50%; pointer-events:none; }
-.table-marker small { font-size:8px; font-weight:500; color:var(--muted); max-width:41px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.table-marker small { font-size:8px; font-weight:500; color:var(--muted); max-width:49px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .table-marker.occupied { background:#e5ebdd; border-color:#91a68d; }
 .table-marker.is-selected { background:#305544; color:#fff9ec; border-color:#305544; box-shadow:0 0 0 3px #d7ad7f; z-index:1; }
 .table-marker.is-selected small { color:#f5ecdc; }
