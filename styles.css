@@ -68,6 +68,8 @@ h1 { font-family: "Songti SC", "SimSun", serif; font-weight: 700; font-size: cla
 .guest-person strong { font-size:12px; }
 .guest-person small { font-size:10px; color:var(--muted); margin-top:3px; }
 .guest-person .guest-seat-status { white-space:normal; overflow-wrap:anywhere; line-height:1.4; }
+.guest-person .guest-search-title { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
+.guest-name-match { display:inline-block; max-width:100%; padding:0 .12em; border-radius:3px; background:#ffe4a3; color:#513410; font-weight:700; overflow-wrap:anywhere; }
 .avatar { background:#e7ecdd; color:#39543c; border-radius:50%; width:27px; height:27px; display:grid; place-items:center; font-size:11px; flex:0 0 27px; }
 .guest[data-group="同学"] .avatar,.guest[data-group="朋友"] .avatar { background:#f1e5d6; color:#81492e; }
 .guest[data-group="同事"] .avatar { background:#e4ecee; color:#335761; }
@@ -262,6 +264,12 @@ dialog::backdrop { background:#20342955; }
 @media(max-width:800px) {
   .quick-guest-actions { display:grid; gap:4px; }
   .quick-guest-actions .button,.guest-actions .button { min-height:42px; }
+  #quickSearch { position:relative; min-height:44px; padding-inline:27px 10px; background:var(--green); border-color:var(--green); color:#fff; font-size:13px; font-weight:700; }
+  #quickSearch:hover { background:#376554; }
+  #quickSearch::before { content:""; position:absolute; top:calc(50% - 6px); left:10px; width:10px; height:10px; border:1.5px solid currentColor; border-radius:50%; }
+  #quickSearch::after { content:""; position:absolute; top:calc(50% + 2px); left:18px; width:5px; height:1.5px; background:currentColor; transform:rotate(45deg); transform-origin:left center; }
+  #quickAddGuest { background:var(--paper); border-color:var(--line); color:var(--green); }
+  #quickAddGuest:hover { background:#f0f2e9; }
   .map { touch-action:pan-y; }
   .map .table-marker { touch-action:inherit; }
   .map.is-manipulating { touch-action:none; }

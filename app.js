@@ -495,6 +495,40 @@ function guestSearchKey(text) {
   return text.toLowerCase().replace(/\s+/g,'');
 }
 
+function guestNameMatches(name, search) {
+  if (!search) return [];
+  const normalized = guestSearchKey(name);
+  let matchIndex = normalized.indexOf(search);
+  if (matchIndex === -1) return [];
+
+  // Map matches back to the original name, including spaces between matched characters.
+  const originalPositions = [];
+  for (const character of name.matchAll(/\S/gu)) {
+    const range = {start:character.index,end:character.index + character[0].length};
+    for (let i = 0; i < character[0].toLowerCase().length; i++) originalPositions.push(range);
+  }
+
+  const matches = [];
+  while (matchIndex !== -1) {
+    const start = originalPositions[matchIndex].start;
+    const end = originalPositions[matchIndex + search.length - 1].end;
+    const previous = matches.at(-1);
+    if (previous && start < previous.end) previous.end = end;
+    else matches.push({start,end});
+    matchIndex = normalized.indexOf(search,matchIndex + search.length);
+  }
+  return matches;
+}
+
+function appendGuestName(node, name, matches) {
+  let offset = 0;
+  for (const {start,end} of matches) {
+    node.append(name.slice(offset,start),element('mark','guest-name-match',name.slice(start,end)));
+    offset = end;
+  }
+  node.append(name.slice(offset));
+}
+
 function renderGuestList() {
   const query = $('guestSearch').value.trim();
   const search = guestSearchKey(query);
@@ -513,14 +547,30 @@ function renderGuestList() {
     const first = guests[0];
     const waiting = guests.filter((guest) => !guest.tableId).length;
     if (filter === 'unseated' && !waiting) continue;
-    if (!guests.some((guest) => guestSearchKey(guest.name + ' ' + guest.group).includes(search))) continue;
+    const matchedGuest = search && guests.find((guest) => guestSearchKey(guest.name).includes(search));
+    if (search && !matchedGuest && !guests.some((guest) => guestSearchKey(guest.name + ' ' + guest.group).includes(search))) continue;
     const row = element('div','guest');
     row.dataset.group = first.group;
     const findSeat = () => showPartyLocations(first);
     const person = button('',findSeat,'guest-person');
     person.append(element('span','avatar',Array.from(first.name)[0]));
     const labels = element('span','');
-    labels.append(element('strong','',first.name + (guests.length > 1 ? ' · ' + guests.length + ' 人' : '')));
+    const title = element('strong',matchedGuest ? 'guest-search-title' : '');
+    const fullTitle = first.name + (guests.length > 1 ? ' · ' + guests.length + ' 人' : '');
+    let context = '';
+    if (matchedGuest) {
+      const matches = guestNameMatches(matchedGuest.name,search);
+      if (guests.length > 1) {
+        const {start,end} = matches[0];
+        const matchedName = matchedGuest.name.slice(start,end);
+        title.append(element('mark','guest-name-match',matchedName));
+        if (matchedName !== first.name) context = first.name;
+      } else {
+        appendGuestName(title,matchedGuest.name,matches);
+      }
+      title.title = fullTitle;
+    } else title.textContent = fullTitle;
+    labels.append(title);
     const desks = partyDesks(guests);
     const visibleDesks = desks.slice(0,2);
     for (const {table,members} of visibleDesks) {
@@ -531,6 +581,7 @@ function renderGuestList() {
     if (desks.length > visibleDesks.length) status.push('另有 ' + (desks.length - visibleDesks.length) + ' 桌');
     if (waiting) status.push(guests.length === 1 ? '待安排' : '待安排 ' + waiting + ' 人');
     if (status.length) labels.append(element('small','guest-seat-status',status.join(' · ')));
+    if (context) labels.append(element('small','',context));
     person.append(labels);
     row.append(person);
     if (!isReadOnly()) {
@@ -785,6 +836,7 @@ function renderDetail() {
   diagram.append(circle);
   const roster = element('div', 'seat-roster');
   const rosterGroups = new Set();
+  const nameSearch = guestSearchKey($('guestSearch').value);
   for (let seat = 1; seat <= table.seats; seat++) {
     const guest = guestAt(table, seat);
     const emphasized = locatedSeat === seat || Boolean(guest?.partyId && located?.partyId === guest.partyId);
@@ -815,7 +867,12 @@ function renderDetail() {
     item.classList.toggle('located', emphasized);
     const name = guest ? guest.name + ' · ' + memberCount + ' 人' : '空位';
     if (!guest) item.append(element('span', '', label));
-    item.append(element('strong', '', name));
+    const rosterName = element('strong','');
+    if (guest) {
+      appendGuestName(rosterName,guest.name,guestNameMatches(guest.name,nameSearch));
+      rosterName.append(' · ' + memberCount + ' 人');
+    } else rosterName.textContent = name;
+    item.append(rosterName);
     item.title = guest ? name : seatDescription;
     item.setAttribute('aria-label', item.title);
     roster.append(item);
@@ -1534,11 +1591,16 @@ canvas.addEventListener('click', (event) => {
   placeAt(Math.round((point.x - offset.x) / scale), Math.round((point.y - offset.y) / scale));
 }, {capture:true});
 
-$('guestSearch').addEventListener('input', renderGuestList);
+function updateGuestSearch() {
+  renderGuestList();
+  renderDetail();
+}
+
+$('guestSearch').addEventListener('input', updateGuestSearch);
 function openGuestList(nextFilter, searchNow = false) {
   filter = nextFilter;
   $('guestSearch').value = '';
-  renderGuestList();
+  updateGuestSearch();
   const target = searchNow ? $('guestSearch') : document.querySelector('[data-filter="unseated"]');
   target.scrollIntoView({block:'center'});
   target.focus({preventScroll:true});
